@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SiteSnap</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect width="18" height="18" rx="4" fill="#1d1f20" />
+            <path d="M4.5 7V4.5H7M11 4.5H13.5V7M13.5 11V13.5H11M7 13.5H4.5V11" stroke="#ffffff" stroke-width="1.5" stroke-linecap="square" />
+            <rect x="6.25" y="8.25" width="5.5" height="1.5" fill="#14b8a6" />
+          </svg>
+          <h1 class="brand-title">SiteSnap</h1>
+        </div>
+        <span id="statusPill" class="pill" hidden></span>
+      </header>
+
+      <div class="target-row" aria-label="Target website">
+        <span id="targetOrigin" class="target-value" title="">Detecting tab…</span>
+      </div>
+
+      <div id="unsupportedNotice" class="notice" hidden>
+        Open an http:// or https:// tab to capture.
+      </div>
+
+      <section id="progressPanel" class="progress-panel" hidden>
+        <div class="progress-track" aria-hidden="true">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+        <div class="progress-meta">
+          <span id="progressRoute" class="progress-route">Starting…</span>
+          <span id="progressRatio" class="progress-ratio num">0 / 25</span>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-label="Capture settings">
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-label">Viewport</span>
+            <select id="viewportMode" class="control">
+              <option value="1440+390" selected>Desktop + Mobile</option>
+              <option value="1440">1440px Desktop</option>
+              <option value="1280">1280px Laptop</option>
+              <option value="390">390px Mobile</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Max pages</span>
+            <input id="maxPages" class="control num" type="number" min="1" max="100" value="25" />
+          </label>
+
+          <label class="field">
+            <span class="field-label">Page settle</span>
+            <select id="settleMs" class="control">
+              <option value="150">150 ms</option>
+              <option value="250" selected>250 ms</option>
+              <option value="600">600 ms</option>
+              <option value="1200">1200 ms</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Sheet layout</span>
+            <select id="tilesPerSheet" class="control">
+              <option value="4" selected>2×2 (4 / sheet)</option>
+              <option value="6">3×2 (6 / sheet)</option>
+              <option value="9">3×3 (9 / sheet)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="checks">
+          <label class="check-row">
+            <input id="includeContactSheets" type="checkbox" checked />
+            <span>Stitched contact sheets</span>
+          </label>
+          <label class="check-row">
+            <input id="includeIndividualPngs" type="checkbox" checked />
+            <span>Individual full-page PNGs</span>
+          </label>
+          <label class="check-row">
+            <input id="useSitemap" type="checkbox" checked />
+            <span>Discover routes from sitemap.xml</span>
+          </label>
+          <label class="check-row">
+            <input id="scrollAnimMode" type="checkbox" />
+            <span>Scroll / 3D animations (slower)</span>
+          </label>
+        </div>
+
+        <details class="extra-routes">
+          <summary class="extra-summary">Add extra routes</summary>
+          <textarea
+            id="extraRoutes"
+            class="textarea"
+            rows="3"
+            placeholder="/dashboard&#10;/pricing&#10;/settings"
+            spellcheck="false"
+          ></textarea>
+        </details>
+      </section>
+
+      <div id="errorBox" class="error-box" hidden></div>
+
+      <section id="downloadBar" class="download-bar" hidden>
+        <div class="download-info">
+          <span id="downloadName" class="download-name"></span>
+          <span id="downloadMeta" class="download-meta num"></span>
+        </div>
+        <div class="download-actions">
+          <button id="copyTextBtn" class="btn btn-secondary btn-sm" type="button">Copy Text</button>
+          <button id="redownloadBtn" class="btn btn-secondary btn-sm" type="button">ZIP</button>
+        </div>
+      </section>
+
+      <footer class="actions">
+        <button id="startBtn" class="btn btn-primary" type="button">
+          Capture Site
+        </button>
+        <div id="runningActions" class="actions-split" hidden>
+          <button id="stopZipBtn" class="btn btn-primary" type="button">
+            Stop &amp; Export
+          </button>
+          <button id="cancelBtn" class="btn btn-secondary" type="button">
+            Cancel
+          </button>
+        </div>
+      </footer>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
