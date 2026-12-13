@@ -125,6 +125,7 @@ function resolveViewportList(config) {
 async function discoverSitemapUrls(origin) {
   const candidates = [`${origin}/sitemap.xml`, `${origin}/sitemap_index.xml`];
   const discovered = [];
+  const skipped = [];
   const seen = new Set();
 
   for (const sitemapUrl of candidates) {
@@ -136,17 +137,20 @@ async function discoverSitemapUrls(origin) {
       if (!res.ok) continue;
       const xml = await res.text();
       for (const u of parseSitemapXml(xml, origin)) {
-        if (!seen.has(u) && !isUnsafeAutoRoute(u)) {
-          seen.add(u);
+        if (seen.has(u)) continue;
+        seen.add(u);
+        if (isUnsafeAutoRoute(u)) {
+          skipped.push({ url: u, reason: 'unsafe_auto_route' });
+        } else {
           discovered.push(u);
         }
       }
-      if (discovered.length > 0) break;
+      if (discovered.length > 0 || skipped.length > 0) break;
     } catch {
       // Optional sitemap
     }
   }
-  return discovered;
+  return { urls: discovered, skipped };
 }
 
 function navigateToBlank(tabId, timeoutMs = 2000) {
@@ -621,7 +625,8 @@ async function runCrawl(config) {
   const startUrlObj = new URL(config.startUrl);
   const origin = startUrlObj.origin;
   const maxPages = Math.min(Math.max(Number(config.maxPages) || 25, 1), 100);
-  const settleMs = Math.min(Math.max(Number(config.settleMs) ?? 250, 50), 5000);
+  const rawSettle = Number(config.settleMs);
+  const settleMs = Math.min(Math.max(Number.isFinite(rawSettle) ? rawSettle : 250, 50), 5000);
   const viewports = resolveViewportList(config);
   const sourceWindowId = config.sourceWindowId || null;
 
@@ -698,6 +703,12 @@ async function runCrawl(config) {
     const queue = [initialNormalized];
     const enqueued = new Set([initialNormalized]);
     const visited = new Set();
+    const skippedRoutesMap = new Map();
+    const recordSkippedRoute = (url, reason) => {
+      if (!skippedRoutesMap.has(url)) {
+        skippedRoutesMap.set(url, { url, reason });
+      }
+    };
 
     for (const extra of parseExtraRoutes(config.extraRoutes, origin)) {
       if (!enqueued.has(extra)) {
@@ -721,7 +732,9 @@ async function runCrawl(config) {
     });
 
     const primaryVp = viewports[0];
-    const sitemapPromise = config.useSitemap ? discoverSitemapUrls(origin) : Promise.resolve([]);
+    const sitemapPromise = config.useSitemap
+      ? discoverSitemapUrls(origin)
+      : Promise.resolve({ urls: [], skipped: [] });
     // Single-tab popup window positioned cleanly; stays unfocused so user keeps working in main browser
     const windowPromise = chrome.windows.create({
       url: 'about:blank',
@@ -731,9 +744,12 @@ async function runCrawl(config) {
       focused: false,
     });
 
-    const [sitemapUrls, win] = await Promise.all([sitemapPromise, windowPromise]);
+    const [sitemapResult, win] = await Promise.all([sitemapPromise, windowPromise]);
 
-    for (const sUrl of sitemapUrls) {
+    for (const item of sitemapResult.skipped) {
+      recordSkippedRoute(item.url, item.reason);
+    }
+    for (const sUrl of sitemapResult.urls) {
       if (!enqueued.has(sUrl)) {
         enqueued.add(sUrl);
         queue.push(sUrl);
@@ -980,7 +996,12 @@ async function runCrawl(config) {
 
         for (const rawHref of dom0.hrefs) {
           const norm = normalizeCrawlUrl(rawHref, dom0.finalUrl || targetUrl, origin);
-          if (norm && !enqueued.has(norm) && !isUnsafeAutoRoute(norm)) {
+          if (!norm) continue;
+          if (isUnsafeAutoRoute(norm)) {
+            recordSkippedRoute(norm, 'unsafe_auto_route');
+            continue;
+          }
+          if (!enqueued.has(norm)) {
             enqueued.add(norm);
             queue.push(norm);
           }
@@ -1087,6 +1108,7 @@ async function runCrawl(config) {
       includeIndividualPngs: Boolean(config.includeIndividualPngs),
       includeContactSheets: Boolean(config.includeContactSheets),
       tilesPerSheet: Number(config.tilesPerSheet) || 4,
+      skippedRoutes: [...skippedRoutesMap.values()],
     });
 
     try {

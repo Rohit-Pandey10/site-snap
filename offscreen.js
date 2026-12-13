@@ -398,6 +398,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             viewports: opts.viewports || [1440],
             totalRoutes: routeGroups.length,
             totalCaptures: capturedPages.length,
+            skippedRoutes: Array.isArray(opts.skippedRoutes) ? opts.skippedRoutes : [],
             contactSheets: sheetEntries.map((s) => s.name),
             routes: routeGroups.map((r, idx) => ({
               index: idx + 1,
