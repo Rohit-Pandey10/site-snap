@@ -1,3 +1,13 @@
 .DS_Store
 *.zip
 node_modules/
+graphify-out/
+review-output/
+DEVSTATE*.md
+DEV_STATE*.md
+GEMINI*
+CLAUDE*
+AGENTS*
+.agent*
+bundle-stats.html
+artifacts/

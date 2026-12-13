@@ -1,0 +1,10 @@
+{
+  "name": "site-snap",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Manifest V3 Chrome extension to crawl same-origin routes, capture screenshots, audit DOM/errors, and export a ZIP.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/core.test.mjs"
+  }
+}

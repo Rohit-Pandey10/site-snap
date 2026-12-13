@@ -49,7 +49,6 @@ function readConfigFromUi() {
     maxPages: Math.min(Math.max(Number(els.maxPages.value) || 25, 1), 100),
     settleMs: Number(els.settleMs.value) || 250,
     tilesPerSheet: Number(els.tilesPerSheet.value) || 4,
-    exportMode: 'zip',
     includeContactSheets: els.includeContactSheets.checked,
     includeIndividualPngs: els.includeIndividualPngs.checked,
     useSitemap: els.useSitemap.checked,
@@ -166,17 +165,9 @@ function renderState(state) {
     const dl = state.lastDownload;
     const hasZip = Boolean(dl.blobUrl);
     els.redownloadBtn.hidden = !hasZip;
-    if (dl.folderPrefix && dl.directFileCount > 0) {
-      els.downloadName.textContent = `Downloads/${dl.folderPrefix}/`;
-      els.downloadName.title = `Saved ${dl.directFileCount} files in Downloads/${dl.folderPrefix}/`;
-      els.downloadMeta.textContent = hasZip
-        ? `${dl.pageCount} routes · ${dl.sheetCount} sheets · ZIP ${formatBytes(dl.zipSizeBytes)}`
-        : `${dl.pageCount} routes · ${dl.sheetCount} sheets · ${dl.directFileCount} files`;
-    } else {
-      els.downloadName.textContent = dl.filename;
-      els.downloadName.title = dl.filename;
-      els.downloadMeta.textContent = `${dl.pageCount} routes · ${dl.sheetCount} sheets · ${formatBytes(dl.zipSizeBytes)}`;
-    }
+    els.downloadName.textContent = dl.filename;
+    els.downloadName.title = dl.filename;
+    els.downloadMeta.textContent = `${dl.pageCount} routes · ${dl.sheetCount} sheets · ${formatBytes(dl.zipSizeBytes)}`;
   } else {
     els.downloadBar.hidden = true;
   }
