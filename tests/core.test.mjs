@@ -17,6 +17,13 @@ import {
   buildUnifiedMarkdown,
 } from '../lib/url-utils.js';
 import { buildZip } from '../lib/zip.js';
+import {
+  isUnsafeAutoRoute,
+  detectAuthWall,
+  createNetworkIdleTracker,
+} from '../lib/crawl-utils.js';
+import { startFixtureServer } from './fixture-server.mjs';
+import net from 'node:net';
 
 test('normalizeCrawlUrl restricts to origin, strips hash & tracking, ignores assets', () => {
   const origin = 'http://localhost:3000';
@@ -199,5 +206,236 @@ test('buildZip creates valid archive verified by unzip -t', async () => {
     assert.match(out, /No errors detected in compressed data/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function createFakeClock() {
+  let time = 0;
+  let nextId = 1;
+  const timers = new Map();
+
+  const setTimeoutFn = (fn, delay) => {
+    const id = nextId++;
+    timers.set(id, { at: time + delay, fn });
+    return id;
+  };
+  const clearTimeoutFn = (id) => {
+    timers.delete(id);
+  };
+  const advance = async (ms) => {
+    const target = time + ms;
+    while (true) {
+      let earliest = null;
+      for (const [id, entry] of timers.entries()) {
+        if (entry.at <= target && (!earliest || entry.at < earliest.entry.at)) {
+          earliest = { id, entry };
+        }
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      time = earliest.entry.at;
+      earliest.entry.fn();
+      await Promise.resolve();
+    }
+    time = target;
+  };
+
+  return {
+    now: () => time,
+    setTimeoutFn,
+    clearTimeoutFn,
+    advance,
+  };
+}
+
+test('createNetworkIdleTracker waits for tracked requests, ignores WebSockets/EventSource, and resets cleanly', async () => {
+  const clock = createFakeClock();
+  const tracker = createNetworkIdleTracker({
+    idleMs: 400,
+    maxWaitMs: 2000,
+    now: clock.now,
+    setTimeoutFn: clock.setTimeoutFn,
+    clearTimeoutFn: clock.clearTimeoutFn,
+  });
+
+  // WebSocket and EventSource should never block idle
+  tracker.onRequestWillBeSent({ requestId: 'ws-1', type: 'WebSocket' });
+  tracker.onRequestWillBeSent({ requestId: 'sse-1', type: 'EventSource' });
+  tracker.onRequestWillBeSent({ requestId: 'xhr-1', type: 'XHR' });
+  assert.equal(tracker.getInFlightCount(), 1);
+
+  const waitPromise = tracker.waitForIdle();
+  await clock.advance(600);
+  // Still waiting because xhr-1 has not finished
+  tracker.onRequestFinished({ requestId: 'xhr-1' });
+  assert.equal(tracker.getInFlightCount(), 0);
+
+  await clock.advance(399);
+  // Not settled yet before 400ms idle window
+  tracker.onRequestWillBeSent({ requestId: 'fetch-1', type: 'Fetch' });
+  await clock.advance(200);
+  tracker.onRequestFinished({ requestId: 'fetch-1' });
+  await clock.advance(400);
+
+  const res = await waitPromise;
+  assert.equal(res.timedOut, false);
+  assert.equal(res.inFlightCount, 0);
+  assert.equal(res.elapsedMs, 1599);
+
+  // Stale request from previous navigation is cleared on reset()
+  tracker.onRequestWillBeSent({ requestId: 'stale-1', type: 'Script' });
+  assert.equal(tracker.getInFlightCount(), 1);
+  tracker.reset();
+  assert.equal(tracker.getInFlightCount(), 0);
+
+  // Cap timeout sets timedOut: true when request hangs
+  tracker.onRequestWillBeSent({ requestId: 'hung-1', type: 'Fetch' });
+  const capPromise = tracker.waitForIdle();
+  await clock.advance(2000);
+  const capRes = await capPromise;
+  assert.equal(capRes.timedOut, true);
+  assert.equal(capRes.inFlightCount, 1);
+});
+
+test('isUnsafeAutoRoute blocks Devise defaults, logoff, and destructive query actions', () => {
+  assert.equal(isUnsafeAutoRoute('https://app.test/logout'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/users/sign_out'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/log_out'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/account/logoff'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/items/12?action=delete'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/items/12?_method=DELETE'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/session?logout=1'), true);
+
+  assert.equal(isUnsafeAutoRoute('https://app.test/dashboard'), false);
+  assert.equal(isUnsafeAutoRoute('https://app.test/login'), false);
+  assert.equal(isUnsafeAutoRoute('https://app.test/items/12?action=view'), false);
+});
+
+test('detectAuthWall uses visible password input primarily and redirect-to-auth-path secondarily', () => {
+  assert.deepEqual(
+    detectAuthWall({
+      finalUrl: 'https://app.test/welcome',
+      targetUrl: 'https://app.test/welcome',
+      hasVisiblePasswordInput: true,
+    }),
+    { isAuthWall: true, reason: 'visible_password_input' }
+  );
+
+  assert.deepEqual(
+    detectAuthWall({
+      finalUrl: 'https://app.test/login?next=/settings',
+      targetUrl: 'https://app.test/settings',
+      hasVisiblePasswordInput: false,
+    }),
+    { isAuthWall: true, reason: 'redirected_to_auth_path' }
+  );
+
+  // Visiting /login directly without a password input is not flagged as a redirect auth wall
+  assert.deepEqual(
+    detectAuthWall({
+      finalUrl: 'https://app.test/auth/info',
+      targetUrl: 'https://app.test/auth/info',
+      hasVisiblePasswordInput: false,
+    }),
+    { isAuthWall: false, reason: null }
+  );
+});
+
+test('buildUnifiedMarkdown emits Capture notes only when warnings exist', () => {
+  const groups = groupCapturesByRoute([
+    {
+      url: 'https://app.test/',
+      viewportWidth: 1440,
+      viewportLabel: 'desktop',
+      title: 'Clean',
+      text: 'Home',
+      textLines: ['Home'],
+      fullHeight: 900,
+      warnings: [],
+    },
+    {
+      url: 'https://app.test/tall',
+      viewportWidth: 1440,
+      viewportLabel: 'desktop',
+      title: 'Tall',
+      text: 'Tall',
+      textLines: ['Tall'],
+      fullHeight: 16000,
+      rawFullHeight: 20000,
+      truncated: true,
+      warnings: ['Page height 20000px truncated to 16000px'],
+    },
+    {
+      url: 'https://app.test/login',
+      viewportWidth: 1440,
+      viewportLabel: 'desktop',
+      title: 'Login',
+      text: 'Sign In',
+      textLines: ['Sign In'],
+      fullHeight: 800,
+      authWall: true,
+      warnings: ['Auth wall detected'],
+    },
+  ]);
+
+  const md = buildUnifiedMarkdown({
+    origin: 'https://app.test',
+    capturedAt: '2026-12-13T12:00:00.000Z',
+    viewports: [1440],
+    routeGroups: groups,
+  });
+
+  // Clean route has no Capture notes
+  const homeSection = md.split('## 02.')[0];
+  assert.doesNotMatch(homeSection, /\*\*Capture notes:\*\*/);
+
+  // Truncated route has Capture notes
+  assert.match(md, /\*\*Capture notes:\*\* \[desktop\] Page height 20000px truncated to 16000px/);
+  // Auth wall route is tagged
+  assert.match(md, /## 02\. `\/login` — Login \[AUTH WALL\]/);
+});
+
+test('fixture server serves slow API, auth redirect, duplicate redirect, 20000px page, and WebSocket', async () => {
+  const fixture = await startFixtureServer(0);
+  try {
+    // 1. Slow API
+    const t0 = Date.now();
+    const slowRes = await fetch(`${fixture.origin}/api/slow?delay=150`);
+    const slowJson = await slowRes.json();
+    assert.equal(slowRes.status, 200);
+    assert.equal(slowJson.ok, true);
+    assert.ok(Date.now() - t0 >= 120);
+
+    // 2. Redirect to /login (auth wall with password input)
+    const protRes = await fetch(`${fixture.origin}/protected`, { redirect: 'follow' });
+    assert.equal(new URL(protRes.url).pathname, '/login');
+    const loginHtml = await protRes.text();
+    assert.match(loginHtml, /type="password"/);
+
+    // 3. Redirect duplicating /
+    const dupRes = await fetch(`${fixture.origin}/home`, { redirect: 'follow' });
+    assert.equal(new URL(dupRes.url).pathname, '/');
+
+    // 4. 20,000px page
+    const tallHtml = await (await fetch(`${fixture.origin}/tall`)).text();
+    assert.match(tallHtml, /height:\s*20000px/);
+
+    // 5. WebSocket handshake
+    const wsUpgrade = await new Promise((resolve, reject) => {
+      const sock = net.connect(fixture.port, '127.0.0.1', () => {
+        sock.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${fixture.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      sock.once('data', (buf) => {
+        const str = buf.toString('utf8');
+        sock.destroy();
+        resolve(str);
+      });
+      sock.once('error', reject);
+    });
+    assert.match(wsUpgrade, /101 Switching Protocols/);
+  } finally {
+    await fixture.close();
   }
 });

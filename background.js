@@ -4,6 +4,11 @@ import {
   parseSitemapXml,
   parseExtraRoutes,
 } from './lib/url-utils.js';
+import {
+  isUnsafeAutoRoute,
+  detectAuthWall,
+  createNetworkIdleTracker,
+} from './lib/crawl-utils.js';
 
 const STORAGE_KEY = 'siteSnapState';
 const LAST_TEXT_KEY = 'siteSnapLastText';
@@ -99,15 +104,6 @@ async function sendToOffscreen(type, payload) {
   return response;
 }
 
-function isUnsafeAutoRoute(urlString) {
-  try {
-    const pathname = new URL(urlString).pathname.toLowerCase();
-    return /(^|\/)(logout|log-out|signout|sign-out)(\/|$)/.test(pathname);
-  } catch {
-    return false;
-  }
-}
-
 function resolveViewportList(config) {
   const mode = String(config.viewportMode || config.viewportWidth || '1440+390');
   switch (mode) {
@@ -153,7 +149,7 @@ async function discoverSitemapUrls(origin) {
   return discovered;
 }
 
-function navigateAndWait(tabId, url, timeoutMs = 10000) {
+function navigateToBlank(tabId, timeoutMs = 2000) {
   return new Promise((resolve) => {
     let settled = false;
     let pollTimer = null;
@@ -168,12 +164,7 @@ function navigateAndWait(tabId, url, timeoutMs = 10000) {
     };
 
     const onUpdated = (updatedTabId, changeInfo, tab) => {
-      if (
-        updatedTabId === tabId &&
-        changeInfo.status === 'complete' &&
-        tab?.url &&
-        tab.url !== 'about:blank'
-      ) {
+      if (updatedTabId === tabId && tab?.url === 'about:blank' && changeInfo.status === 'complete') {
         finish();
       }
     };
@@ -181,19 +172,65 @@ function navigateAndWait(tabId, url, timeoutMs = 10000) {
     const timer = setTimeout(finish, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
 
-    // Safety poll in case onUpdated fires before/between listener states
     pollTimer = setInterval(async () => {
       try {
         const t = await chrome.tabs.get(tabId);
-        if (t && t.status === 'complete' && t.url && t.url !== 'about:blank') {
+        if (t && t.url === 'about:blank' && t.status === 'complete') {
           finish();
         }
       } catch {
         finish();
       }
+    }, 150);
+
+    chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => finish());
+  });
+}
+
+function navigateAndWait(tabId, url, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let pollTimer = null;
+    let lastSeenUrl = url;
+
+    const finish = (timedOut) => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(timer);
+      if (pollTimer) clearInterval(pollTimer);
+      resolve({ timedOut, finalUrl: lastSeenUrl });
+    };
+
+    const onUpdated = (updatedTabId, changeInfo, tab) => {
+      if (updatedTabId !== tabId) return;
+      if (tab?.url && tab.url !== 'about:blank') {
+        lastSeenUrl = tab.url;
+      }
+      if (changeInfo.status === 'complete' && tab?.url && tab.url !== 'about:blank') {
+        finish(false);
+      }
+    };
+
+    const timer = setTimeout(() => finish(true), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    // Safety poll in case onUpdated fires before/between listener states
+    pollTimer = setInterval(async () => {
+      try {
+        const t = await chrome.tabs.get(tabId);
+        if (t && t.url && t.url !== 'about:blank') {
+          lastSeenUrl = t.url;
+          if (t.status === 'complete') {
+            finish(false);
+          }
+        }
+      } catch {
+        finish(true);
+      }
     }, 500);
 
-    chrome.tabs.update(tabId, { url }).catch(() => finish());
+    chrome.tabs.update(tabId, { url }).catch(() => finish(true));
   });
 }
 
@@ -301,8 +338,12 @@ async function preparePageAndExtract(tabId, settleMs, skipScrollAndSettle = fals
       }
 
       const inputs = [];
+      let hasVisiblePasswordInput = false;
       for (const inp of document.querySelectorAll('input:not([type="hidden"]), textarea, select')) {
         if (!isVisible(inp)) continue;
+        if (inp.tagName === 'INPUT' && (inp.type || '').toLowerCase() === 'password') {
+          hasVisiblePasswordInput = true;
+        }
         const label = (
           inp.getAttribute('aria-label') ||
           inp.getAttribute('placeholder') ||
@@ -421,6 +462,7 @@ async function preparePageAndExtract(tabId, settleMs, skipScrollAndSettle = fals
         finalUrl,
         rawText,
         hrefs,
+        hasVisiblePasswordInput,
         fullHeight,
         innerWidth: vw,
         innerHeight: vh,
@@ -588,6 +630,7 @@ async function runCrawl(config) {
   let debuggerAttached = false;
   let runtimeErrors = [];
   let failedRequests = [];
+  const networkIdleTracker = createNetworkIdleTracker({ idleMs: 450, maxWaitMs: 4000 });
 
   const ensureTabDebugger = async () => {
     if (!captureTabId) return false;
@@ -631,6 +674,10 @@ async function runCrawl(config) {
           .trim();
         if (msg) runtimeErrors.push(msg.slice(0, 180));
       }
+    } else if (method === 'Network.requestWillBeSent') {
+      networkIdleTracker.onRequestWillBeSent(params);
+    } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      networkIdleTracker.onRequestFinished(params);
     } else if (method === 'Network.responseReceived') {
       const status = params?.response?.status || 0;
       const reqUrl = params?.response?.url || '';
@@ -706,9 +753,60 @@ async function runCrawl(config) {
 
     let capturedSteps = 0;
     let capturedRoutesCount = 0;
+    let authWallCaptured = false;
     const errors = [];
 
-    const captureViewportShot = async (vp, domData, canonicalUrl, lines, text) => {
+    const buildCaptureMeta = (domData, captureMethod, captureMeta = {}, extraWarnings = []) => {
+      const rawFullHeight = domData.fullHeight;
+      const truncated = rawFullHeight > 16000;
+      const timedOut = Boolean(captureMeta.navTimedOut || captureMeta.idleTimedOut);
+      const authWall = Boolean(captureMeta.authWall);
+      const warnings = [];
+      if (captureMeta.navTimedOut) {
+        warnings.push('Navigation timed out after 10000ms');
+      }
+      if (captureMeta.idleTimedOut) {
+        warnings.push(`Network idle timed out (${captureMeta.idleInFlight || 0} request(s) still in flight)`);
+      }
+      if (truncated) {
+        warnings.push(`Page height ${rawFullHeight}px truncated to 16000px`);
+      }
+      for (const w of extraWarnings) {
+        warnings.push(w);
+      }
+      if (authWall) {
+        warnings.push('Auth wall detected');
+      }
+      return {
+        captureMethod,
+        rawFullHeight,
+        truncated,
+        timedOut,
+        authWall,
+        warnings,
+      };
+    };
+
+    const sendPageSlicesToOffscreen = async (vp, domData, canonicalUrl, lines, text, stitched, meta) => {
+      await sendToOffscreen('ADD_PAGE_SLICES', {
+        url: canonicalUrl,
+        viewportWidth: stitched.viewportWidth,
+        viewportHeight: stitched.viewportHeight,
+        viewportLabel: vp.label,
+        title: domData.title,
+        text,
+        textLines: lines,
+        semantics: domData.semantics,
+        audit: domData.audit,
+        runtimeErrors: [...runtimeErrors],
+        failedRequests: [...failedRequests],
+        fullHeight: stitched.fullHeight,
+        slices: stitched.slices,
+        ...meta,
+      });
+    };
+
+    const captureViewportShot = async (vp, domData, canonicalUrl, lines, text, captureMeta = {}) => {
       const useScrollAnim = Boolean(config.scrollAnimMode) &&
         domData.fullHeight > (domData.innerHeight || vp.height) + 120 &&
         (domData.audit?.expandedScrollContainers || 0) === 0;
@@ -725,21 +823,8 @@ async function runCrawl(config) {
             hasDbg
           );
           await restorePageLayout(captureTabId);
-          await sendToOffscreen('ADD_PAGE_SLICES', {
-            url: canonicalUrl,
-            viewportWidth: stitched.viewportWidth,
-            viewportHeight: stitched.viewportHeight,
-            viewportLabel: vp.label,
-            title: domData.title,
-            text,
-            textLines: lines,
-            semantics: domData.semantics,
-            audit: domData.audit,
-            runtimeErrors: [...runtimeErrors],
-            failedRequests: [...failedRequests],
-            fullHeight: stitched.fullHeight,
-            slices: stitched.slices,
-          });
+          const meta = buildCaptureMeta(domData, 'scroll-anim', captureMeta);
+          await sendPageSlicesToOffscreen(vp, domData, canonicalUrl, lines, text, stitched, meta);
           return;
         } catch {
           // Fall back to standard capture below if scroll-stepped capture fails
@@ -792,6 +877,7 @@ async function runCrawl(config) {
 
       if (usedDebugger && shotData) {
         await restorePageLayout(captureTabId);
+        const meta = buildCaptureMeta(domData, 'debugger', captureMeta);
         await sendToOffscreen('ADD_PAGE', {
           url: canonicalUrl,
           viewportWidth: vp.width,
@@ -805,6 +891,7 @@ async function runCrawl(config) {
           failedRequests: [...failedRequests],
           fullHeight: shotData.fullHeight,
           pngBase64: shotData.pngBase64,
+          ...meta,
         });
       } else {
         await chrome.windows
@@ -818,21 +905,13 @@ async function runCrawl(config) {
           domData.fullHeight
         );
         await restorePageLayout(captureTabId);
-        await sendToOffscreen('ADD_PAGE_SLICES', {
-          url: canonicalUrl,
-          viewportWidth: stitched.viewportWidth,
-          viewportHeight: stitched.viewportHeight,
-          viewportLabel: vp.label,
-          title: domData.title,
-          text,
-          textLines: lines,
-          semantics: domData.semantics,
-          audit: domData.audit,
-          runtimeErrors: [...runtimeErrors],
-          failedRequests: [...failedRequests],
-          fullHeight: stitched.fullHeight,
-          slices: stitched.slices,
-        });
+        const meta = buildCaptureMeta(
+          domData,
+          'scroll-stitch',
+          captureMeta,
+          ['Fell back to scroll-stitch capture']
+        );
+        await sendPageSlicesToOffscreen(vp, domData, canonicalUrl, lines, text, stitched, meta);
       }
     };
 
@@ -854,8 +933,12 @@ async function runCrawl(config) {
       try {
         runtimeErrors = [];
         failedRequests = [];
+        networkIdleTracker.reset();
 
-        if (await ensureTabDebugger()) {
+        await navigateToBlank(captureTabId);
+
+        const hasDbg = await ensureTabDebugger();
+        if (hasDbg) {
           await sendDebuggerCommand(captureTabId, 'Emulation.setDeviceMetricsOverride', {
             width: viewports[0].width,
             height: viewports[0].height,
@@ -866,8 +949,18 @@ async function runCrawl(config) {
           });
         }
 
-        await navigateAndWait(captureTabId, targetUrl, 10000);
+        const navRes = await navigateAndWait(captureTabId, targetUrl, 10000);
         if (stopMode === 'cancel') break;
+
+        let idleTimedOut = false;
+        let idleInFlight = 0;
+        if (debuggerAttached) {
+          const idleRes = await networkIdleTracker.waitForIdle();
+          idleTimedOut = idleRes.timedOut;
+          idleInFlight = idleRes.inFlightCount;
+        } else {
+          await sleep(Math.min(settleMs, 1000));
+        }
 
         const dom0 = await preparePageAndExtract(captureTabId, settleMs, false);
         const finalOrigin = (() => {
@@ -894,10 +987,35 @@ async function runCrawl(config) {
         }
 
         const canonicalUrl = normalizeCrawlUrl(dom0.finalUrl, origin, origin) || targetUrl;
+        if (visited.has(canonicalUrl)) {
+          await restorePageLayout(captureTabId);
+          continue;
+        }
+
+        const authCheck = detectAuthWall({
+          finalUrl: dom0.finalUrl,
+          targetUrl,
+          hasVisiblePasswordInput: dom0.hasVisiblePasswordInput,
+        });
+        if (authCheck.isAuthWall && authWallCaptured) {
+          visited.add(canonicalUrl);
+          await restorePageLayout(captureTabId);
+          continue;
+        }
+        if (authCheck.isAuthWall) {
+          authWallCaptured = true;
+        }
+
         visited.add(canonicalUrl);
         const { lines, text } = cleanVisibleText(dom0.rawText);
+        const routeCaptureMeta = {
+          navTimedOut: navRes.timedOut,
+          idleTimedOut,
+          idleInFlight,
+          authWall: authCheck.isAuthWall,
+        };
 
-        await captureViewportShot(viewports[0], dom0, canonicalUrl, lines, text);
+        await captureViewportShot(viewports[0], dom0, canonicalUrl, lines, text, routeCaptureMeta);
         capturedSteps += 1;
 
         for (let v = 1; v < viewports.length; v++) {
@@ -924,11 +1042,15 @@ async function runCrawl(config) {
           }
 
           const domVp = await preparePageAndExtract(captureTabId, settleMs, true);
-          await captureViewportShot(vp, domVp, canonicalUrl, lines, text);
+          await captureViewportShot(vp, domVp, canonicalUrl, lines, text, {
+            authWall: authCheck.isAuthWall,
+          });
           capturedSteps += 1;
         }
 
-        capturedRoutesCount += 1;
+        if (!authCheck.isAuthWall) {
+          capturedRoutesCount += 1;
+        }
         const nextRouteEst = Math.min(capturedRoutesCount + queue.length, maxPages);
         await updateState({
           capturedCount: capturedSteps,
