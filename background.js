@@ -1104,7 +1104,6 @@ async function runCrawl(config) {
     const zipResult = await sendToOffscreen('FINALIZE_ZIP', {
       origin,
       viewports: viewports.map((v) => v.width),
-      exportMode: 'zip',
       includeIndividualPngs: Boolean(config.includeIndividualPngs),
       includeContactSheets: Boolean(config.includeContactSheets),
       tilesPerSheet: Number(config.tilesPerSheet) || 4,
@@ -1125,26 +1124,12 @@ async function runCrawl(config) {
       });
     }
 
-    if (Array.isArray(zipResult.directFiles)) {
-      for (const df of zipResult.directFiles) {
-        await chrome.downloads.download({
-          url: df.blobUrl,
-          filename: df.filename,
-          conflictAction: 'uniquify',
-          saveAs: false,
-        });
-      }
-    }
-
     await updateState({
       status: 'done',
       currentUrl: '',
       currentViewport: '',
       lastDownload: {
         filename: zipResult.filename,
-        folderPrefix: zipResult.folderPrefix,
-        directFileCount: zipResult.directFiles ? zipResult.directFiles.length : 0,
-        exportMode: config.exportMode || 'both',
         zipSizeBytes: zipResult.zipSizeBytes,
         pageCount: zipResult.pageCount,
         sheetCount: zipResult.sheetCount,

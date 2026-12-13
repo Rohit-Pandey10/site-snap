@@ -321,9 +321,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       case 'FINALIZE_ZIP': {
         const opts = message.payload;
-        const exportMode = opts.exportMode || 'both'; // 'both' | 'direct' | 'zip'
-        const wantZip = exportMode === 'both' || exportMode === 'zip';
-        const wantDirect = exportMode === 'both' || exportMode === 'direct';
 
         const routeGroups = groupCapturesByRoute(capturedPages);
         const vpGroups = new Map();
@@ -383,92 +380,69 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
         const safeHost = new URL(opts.origin).hostname.replace(/[^a-zA-Z0-9.-]+/g, '_');
         const stamp = capturedAt.replace(/[:.]/g, '-').slice(0, 19);
-        const folderPrefix = `SiteSnap/${safeHost}-${stamp}`;
 
         revokeAllBlobUrls();
 
-        let zipBlobUrl = null;
-        let zipSizeBytes = 0;
         const filename = `${safeHost}-sitesnap-${stamp}.zip`;
 
-        if (wantZip) {
-          const manifestData = {
-            origin: opts.origin,
-            capturedAt,
-            viewports: opts.viewports || [1440],
-            totalRoutes: routeGroups.length,
-            totalCaptures: capturedPages.length,
-            skippedRoutes: Array.isArray(opts.skippedRoutes) ? opts.skippedRoutes : [],
-            contactSheets: sheetEntries.map((s) => s.name),
-            routes: routeGroups.map((r, idx) => ({
-              index: idx + 1,
-              route: r.route,
-              url: r.url,
-              title: r.title,
-              authWall: r.captures.some((c) => c.authWall),
-              semantics: r.semantics,
-              captures: r.captures.map((c) => ({
-                viewportLabel: c.viewportLabel,
-                viewportWidth: c.viewportWidth,
-                fullHeight: c.fullHeight,
-                rawFullHeight: c.rawFullHeight,
-                captureMethod: c.captureMethod,
-                truncated: c.truncated,
-                timedOut: c.timedOut,
-                authWall: c.authWall,
-                warnings: c.warnings,
-                fileName: opts.includeIndividualPngs && c.pngBytes ? c.fileName : null,
-                sheetRef: c.sheetRef,
-                audit: c.audit,
-                runtimeErrors: c.runtimeErrors,
-                failedRequests: c.failedRequests,
-                error: c.error,
-              })),
+        const manifestData = {
+          origin: opts.origin,
+          capturedAt,
+          viewports: opts.viewports || [1440],
+          totalRoutes: routeGroups.length,
+          totalCaptures: capturedPages.length,
+          skippedRoutes: Array.isArray(opts.skippedRoutes) ? opts.skippedRoutes : [],
+          contactSheets: sheetEntries.map((s) => s.name),
+          routes: routeGroups.map((r, idx) => ({
+            index: idx + 1,
+            route: r.route,
+            url: r.url,
+            title: r.title,
+            authWall: r.captures.some((c) => c.authWall),
+            semantics: r.semantics,
+            captures: r.captures.map((c) => ({
+              viewportLabel: c.viewportLabel,
+              viewportWidth: c.viewportWidth,
+              fullHeight: c.fullHeight,
+              rawFullHeight: c.rawFullHeight,
+              captureMethod: c.captureMethod,
+              truncated: c.truncated,
+              timedOut: c.timedOut,
+              authWall: c.authWall,
+              warnings: c.warnings,
+              fileName: opts.includeIndividualPngs && c.pngBytes ? c.fileName : null,
+              sheetRef: c.sheetRef,
+              audit: c.audit,
+              runtimeErrors: c.runtimeErrors,
+              failedRequests: c.failedRequests,
+              error: c.error,
             })),
-          };
+          })),
+        };
 
-          const zipEntries = [
-            { name: 'site-text.md', data: markdown, compress: true },
-            { name: 'manifest-capture.json', data: JSON.stringify(manifestData, null, 2), compress: true },
-          ];
+        const zipEntries = [
+          { name: 'site-text.md', data: markdown, compress: true },
+          { name: 'manifest-capture.json', data: JSON.stringify(manifestData, null, 2), compress: true },
+        ];
 
-          for (const sheet of sheetEntries) {
-            zipEntries.push({ name: sheet.name, data: sheet.data, compress: false });
-          }
+        for (const sheet of sheetEntries) {
+          zipEntries.push({ name: sheet.name, data: sheet.data, compress: false });
+        }
 
-          if (opts.includeIndividualPngs) {
-            for (const group of routeGroups) {
-              for (const cap of group.captures) {
-                if (cap.pngBytes && cap.pngBytes.byteLength > 0) {
-                  zipEntries.push({ name: cap.fileName, data: cap.pngBytes, compress: false });
-                }
+        if (opts.includeIndividualPngs) {
+          for (const group of routeGroups) {
+            for (const cap of group.captures) {
+              if (cap.pngBytes && cap.pngBytes.byteLength > 0) {
+                zipEntries.push({ name: cap.fileName, data: cap.pngBytes, compress: false });
               }
             }
           }
-
-          const zipBytes = await buildZip(zipEntries);
-          const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
-          zipBlobUrl = registerBlobUrl(zipBlob);
-          zipSizeBytes = zipBytes.byteLength;
         }
 
-        // Direct unzipped AI-ready files (site-text.md + contact sheets) for drag-and-drop into Gemini/ChatGPT
-        const directFiles = [];
-        if (wantDirect) {
-          const mdBlobUrl = registerBlobUrl(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
-          directFiles.push({
-            blobUrl: mdBlobUrl,
-            filename: `${folderPrefix}/site-text.md`,
-          });
-          for (const sheet of sheetEntries) {
-            const baseName = sheet.name.split('/').pop();
-            const pngUrl = registerBlobUrl(new Blob([sheet.data], { type: 'image/png' }));
-            directFiles.push({
-              blobUrl: pngUrl,
-              filename: `${folderPrefix}/${baseName}`,
-            });
-          }
-        }
+        const zipBytes = await buildZip(zipEntries);
+        const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
+        const zipBlobUrl = registerBlobUrl(zipBlob);
+        const zipSizeBytes = zipBytes.byteLength;
 
         capturedPages = [];
 
@@ -476,8 +450,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           ok: true,
           blobUrl: zipBlobUrl,
           filename,
-          folderPrefix,
-          directFiles,
           textMarkdown: markdown,
           zipSizeBytes,
           pageCount: routeGroups.length,
