@@ -1008,7 +1008,7 @@ async function runCrawl(config) {
         }
 
         const canonicalUrl = normalizeCrawlUrl(dom0.finalUrl, origin, origin) || targetUrl;
-        if (visited.has(canonicalUrl)) {
+        if (canonicalUrl !== targetUrl && visited.has(canonicalUrl)) {
           await restorePageLayout(captureTabId);
           continue;
         }
@@ -1087,10 +1087,11 @@ async function runCrawl(config) {
 
     if (stopMode === 'cancel' || capturedSteps === 0) {
       await sendToOffscreen('RESET_SESSION', {});
+      const firstErr = errors[0]?.message ? ` (${errors[0].message})` : '';
       await updateState({
         status: stopMode === 'cancel' ? 'stopped' : 'error',
         currentViewport: '',
-        errorMessage: stopMode === 'cancel' ? 'Capture cancelled.' : 'No pages could be captured.',
+        errorMessage: stopMode === 'cancel' ? 'Capture cancelled.' : `No pages could be captured.${firstErr}`,
       });
       return;
     }
