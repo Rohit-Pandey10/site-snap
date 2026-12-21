@@ -257,6 +257,16 @@ function navigateAndWait(tabId, url, timeoutMs = 10000) {
   });
 }
 
+async function resetTabZoom(tabId) {
+  try {
+    await chrome.tabs.setZoomSettings(tabId, { mode: 'automatic', scope: 'per-tab' });
+    await chrome.tabs.setZoom(tabId, 1);
+    return null;
+  } catch (err) {
+    return `Failed to reset tab zoom: ${err?.message || 'unknown error'}`;
+  }
+}
+
 async function preparePageAndExtract(tabId, settleMs, skipScrollAndSettle = false) {
   const execPromise = chrome.scripting.executeScript({
     target: { tabId },
@@ -895,6 +905,9 @@ async function runCrawl(config) {
       const timedOut = Boolean(captureMeta.navTimedOut || captureMeta.idleTimedOut);
       const authWall = Boolean(captureMeta.authWall);
       const warnings = [];
+      if (captureMeta.zoomWarning) {
+        warnings.push(captureMeta.zoomWarning);
+      }
       if (captureMeta.viewportWarning) {
         warnings.push(captureMeta.viewportWarning);
       }
@@ -1086,6 +1099,10 @@ async function runCrawl(config) {
         const navRes = await navigateAndWait(captureTabId, targetUrl, 10000);
         if (stopMode === 'cancel') break;
 
+        // Per-tab zoom resets on navigation; force 100% strictly per-tab before metrics/extraction
+        // so user's zoom in other tabs (e.g. 110% per-origin) is untouched and never shrinks the viewport.
+        const zoomWarning = await resetTabZoom(captureTabId);
+
         // Re-apply device override after navigation so cross-process swaps keep exact dimensions
         await applyViewportOverride(viewports[0]);
 
@@ -1158,6 +1175,7 @@ async function runCrawl(config) {
           idleTimedOut,
           idleInFlight,
           authWall: authCheck.isAuthWall,
+          zoomWarning,
           viewportWarning: vp0Warning,
         };
 

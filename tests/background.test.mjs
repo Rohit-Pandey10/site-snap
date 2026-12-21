@@ -9,6 +9,8 @@ function createMockChrome({
   mismatchViewportOnce = false,
   emitDesktopError = false,
   sitemaps = {},
+  initialOriginZoom = 1,
+  failZoomReset = false,
 }) {
   const storage = { ...initialStorage };
   const tabUrls = new Map();
@@ -20,12 +22,15 @@ function createMockChrome({
   const offscreenCalls = [];
   const windowCreates = [];
   const debuggerCommands = [];
+  const zoomCalls = [];
   const downloads = [];
   const stateUpdates = [];
 
   let nextTabId = 100;
   let nextWinId = 200;
   let currentViewport = { width: 1440, height: 900, mobile: false };
+  let tabZoom = initialOriginZoom;
+  let tabZoomScope = 'per-origin';
   let didMismatch = false;
   let currentPageUrl = 'about:blank';
   let desktopErrorSent = new Set();
@@ -112,6 +117,9 @@ function createMockChrome({
       },
       update: async (tabId, { url }) => {
         currentPageUrl = url;
+        // Chrome resets per-tab zoom on navigation back to the origin's zoom level.
+        tabZoom = url === 'about:blank' ? 1 : initialOriginZoom;
+        tabZoomScope = 'per-origin';
         const page = pages[url];
         const finalUrl = page?.redirectTo || url;
         fireTabComplete(tabId, finalUrl);
@@ -126,6 +134,16 @@ function createMockChrome({
           });
         }
         return { id: tabId, url: finalUrl, status: 'complete' };
+      },
+      setZoomSettings: async (tabId, settings) => {
+        zoomCalls.push({ op: 'setZoomSettings', tabId, url: currentPageUrl, settings });
+        if (failZoomReset) throw new Error('zoom settings blocked');
+        tabZoomScope = settings?.scope || 'per-origin';
+      },
+      setZoom: async (tabId, zoomFactor) => {
+        zoomCalls.push({ op: 'setZoom', tabId, url: currentPageUrl, zoomFactor, scope: tabZoomScope });
+        if (failZoomReset) throw new Error('zoom blocked');
+        tabZoom = zoomFactor;
       },
       captureVisibleTab: async () => 'data:image/png;base64,AAAA',
     },
@@ -178,8 +196,8 @@ function createMockChrome({
         // detect preparePageAndExtract (2 args: settleMs, quickReflowOnly)
         if (args.length === 2) {
           const quickReflowOnly = Boolean(args[1]);
-          let innerWidth = currentViewport.width;
-          let innerHeight = currentViewport.height;
+          let innerWidth = Math.round(currentViewport.width / tabZoom);
+          let innerHeight = Math.round(currentViewport.height / tabZoom);
           if (mismatchViewportOnce && !didMismatch && !currentViewport.mobile) {
             didMismatch = true;
             innerHeight = 818;
@@ -269,6 +287,7 @@ function createMockChrome({
     offscreenCalls,
     windowCreates,
     debuggerCommands,
+    zoomCalls,
     downloads,
     stateUpdates,
     dispatchMessage,
@@ -491,5 +510,118 @@ test('background.js blocks logged-out capture when incognito access is disabled,
     assert.equal(allowedHarness.windowCreates[0].incognito, true);
   } finally {
     allowedHarness.restore();
+  }
+});
+
+test('background.js resets per-tab zoom to 1 on every navigation when origin zoom is 110%', async () => {
+  const origin = 'http://zoomed.test';
+  const harness = createMockChrome({
+    initialOriginZoom: 1.1,
+    pages: {
+      [`${origin}/`]: {
+        title: 'Home',
+        desktopText: 'Home',
+        mobileText: 'Home',
+        hrefs: [`${origin}/auth`, `${origin}/history`],
+      },
+      [`${origin}/auth`]: {
+        title: 'Auth',
+        desktopText: 'Auth',
+        mobileText: 'Auth',
+        hrefs: [],
+      },
+      [`${origin}/history`]: {
+        title: 'History',
+        desktopText: 'History',
+        mobileText: 'History',
+        hrefs: [],
+      },
+    },
+  });
+
+  try {
+    await loadFreshBackground(harness.mockChrome);
+    await harness.dispatchMessage({
+      type: 'START_CRAWL',
+      config: {
+        startUrl: `${origin}/`,
+        viewportMode: '1440',
+        maxPages: 10,
+        settleMs: 50,
+        useSitemap: false,
+      },
+    });
+    const finalState = await harness.waitForCrawlDone();
+    assert.equal(finalState.status, 'done');
+
+    const addedPages = harness.offscreenCalls
+      .filter((c) => c.type === 'ADD_PAGE')
+      .map((c) => c.payload);
+    assert.equal(addedPages.length, 3);
+
+    for (const url of [`${origin}/`, `${origin}/auth`, `${origin}/history`]) {
+      const cap = addedPages.find((p) => p.url === url);
+      assert.ok(cap, `Expected capture for ${url}`);
+      assert.ok(
+        !cap.warnings.some((w) => w.includes('Measured viewport')),
+        `Unexpected viewport mismatch warning on ${url}: ${cap.warnings.join('; ')}`
+      );
+
+      const callsForUrl = harness.zoomCalls.filter((c) => c.url === url);
+      assert.equal(callsForUrl.length, 2, `Expected setZoomSettings + setZoom on ${url}`);
+      assert.equal(callsForUrl[0].op, 'setZoomSettings');
+      assert.deepEqual(callsForUrl[0].settings, { mode: 'automatic', scope: 'per-tab' });
+      assert.equal(callsForUrl[1].op, 'setZoom');
+      assert.equal(callsForUrl[1].zoomFactor, 1);
+      assert.equal(callsForUrl[1].scope, 'per-tab');
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
+test('background.js continues crawl and records capture warning when zoom reset fails', async () => {
+  const origin = 'http://zoom-fail.test';
+  const harness = createMockChrome({
+    initialOriginZoom: 1.1,
+    failZoomReset: true,
+    pages: {
+      [`${origin}/`]: {
+        title: 'Home',
+        desktopText: 'Home',
+        mobileText: 'Home',
+        hrefs: [],
+      },
+    },
+  });
+
+  try {
+    await loadFreshBackground(harness.mockChrome);
+    await harness.dispatchMessage({
+      type: 'START_CRAWL',
+      config: {
+        startUrl: `${origin}/`,
+        viewportMode: '1440',
+        maxPages: 5,
+        settleMs: 50,
+        useSitemap: false,
+      },
+    });
+    const finalState = await harness.waitForCrawlDone();
+    assert.equal(finalState.status, 'done');
+
+    const addedPages = harness.offscreenCalls
+      .filter((c) => c.type === 'ADD_PAGE')
+      .map((c) => c.payload);
+    assert.equal(addedPages.length, 1);
+    assert.ok(addedPages[0].warnings.some((w) => /Failed to reset tab zoom/i.test(w)));
+    assert.ok(addedPages[0].warnings.some((w) => w.includes('Measured viewport 1309×818px differs from target 1440×900px')));
+    // Ensure setZoom was NOT called after setZoomSettings failed (protects user's per-origin zoom)
+    assert.deepEqual(
+      harness.zoomCalls.map((c) => c.op),
+      ['setZoomSettings']
+    );
+  } finally {
+    harness.restore();
   }
 });
