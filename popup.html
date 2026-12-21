@@ -92,10 +92,23 @@
             <input id="scrollAnimMode" type="checkbox" />
             <span>Scroll / 3D animations (slower)</span>
           </label>
+          <label class="check-row">
+            <input id="captureLoggedOut" type="checkbox" />
+            <span>Capture logged out (incognito)</span>
+          </label>
+          <label class="check-row">
+            <input id="redactText" type="checkbox" checked />
+            <span>Redact emails &amp; tokens in text</span>
+          </label>
         </div>
+
+        <p id="privacyNotice" class="privacy-notice">
+          Uses your current session. Screenshots are not redacted—check before sharing exports with an AI.
+        </p>
 
         <details class="extra-routes">
           <summary class="extra-summary">Add extra routes</summary>
+          <p class="field-hint">Auto-discovery follows &lt;a href&gt; links and sitemaps. Add button-driven views here.</p>
           <textarea
             id="extraRoutes"
             class="textarea"

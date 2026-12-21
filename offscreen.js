@@ -369,6 +369,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
 
         const capturedAt = new Date().toISOString();
+        const skippedRoutes = Array.isArray(opts.skippedRoutes) ? opts.skippedRoutes : [];
+        const crawlErrors = Array.isArray(opts.crawlErrors) ? opts.crawlErrors : [];
+        const extensionVersion = opts.extensionVersion || null;
+        const captureLoggedOut = Boolean(opts.captureLoggedOut);
+        const redactText = Boolean(opts.redactText);
+
         const markdown = buildUnifiedMarkdown({
           origin: opts.origin,
           capturedAt,
@@ -376,6 +382,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           routeGroups,
           sheetNames: sheetEntries.map((s) => s.name),
           includeIndividualPngs: Boolean(opts.includeIndividualPngs),
+          skippedRoutes,
+          crawlErrors,
+          extensionVersion,
+          captureLoggedOut,
+          redactText,
         });
 
         const safeHost = new URL(opts.origin).hostname.replace(/[^a-zA-Z0-9.-]+/g, '_');
@@ -386,12 +397,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const filename = `${safeHost}-sitesnap-${stamp}.zip`;
 
         const manifestData = {
+          extensionVersion,
           origin: opts.origin,
           capturedAt,
+          captureLoggedOut,
+          redactText,
           viewports: opts.viewports || [1440],
           totalRoutes: routeGroups.length,
           totalCaptures: capturedPages.length,
-          skippedRoutes: Array.isArray(opts.skippedRoutes) ? opts.skippedRoutes : [],
+          skippedRoutes,
+          crawlErrors,
           contactSheets: sheetEntries.map((s) => s.name),
           routes: routeGroups.map((r, idx) => ({
             index: idx + 1,

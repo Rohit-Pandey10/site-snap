@@ -11,7 +11,10 @@ import {
   sanitizeRouteSlug,
   cleanVisibleText,
   parseSitemapXml,
+  parseSitemapDocument,
   parseExtraRoutes,
+  redactSensitiveText,
+  redactSensitiveUrl,
   extractSharedShellLines,
   groupCapturesByRoute,
   buildUnifiedMarkdown,
@@ -297,21 +300,58 @@ test('createNetworkIdleTracker waits for tracked requests, ignores WebSockets/Ev
   assert.equal(capRes.inFlightCount, 1);
 });
 
-test('isUnsafeAutoRoute blocks Devise defaults, logoff, and destructive query actions', () => {
+test('parseSitemapDocument parses sitemapindex child .xml URLs and urlset pages', () => {
+  const indexXml = `<?xml version="1.0"?>
+    <sitemapindex>
+      <sitemap><loc>http://localhost:3000/sitemap-posts.xml</loc></sitemap>
+      <sitemap><loc>https://other.example/sitemap-external.xml</loc></sitemap>
+    </sitemapindex>`;
+  assert.deepEqual(parseSitemapDocument(indexXml, 'http://localhost:3000'), {
+    pageUrls: [],
+    sitemapUrls: ['http://localhost:3000/sitemap-posts.xml'],
+  });
+});
+
+test('redactSensitiveText and redactSensitiveUrl scrub emails, tokens, API keys, JWTs, and query secrets', () => {
+  const fakeKey = ['sk', 'live', '1234567890abcdef1234'].join('_');
+  const fakeJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.');
+  const sample = `User alice@example.com auth Bearer abcdefghijkl123456 key ${fakeKey} jwt ${fakeJwt}`;
+  const redacted = redactSensitiveText(sample);
+  assert.doesNotMatch(redacted, /alice@example\.com/);
+  assert.doesNotMatch(redacted, /abcdefghijkl123456/);
+  assert.doesNotMatch(redacted, /sk_live_/);
+  assert.doesNotMatch(redacted, /eyJhbGciOi/);
+  assert.match(redacted, /\[REDACTED_EMAIL\]/);
+  assert.match(redacted, /\[REDACTED_TOKEN\]/);
+
+  const safeUrl = redactSensitiveUrl('https://app.test/callback?token=supersecret&tab=overview');
+  assert.doesNotMatch(safeUrl, /supersecret/);
+  assert.match(safeUrl, /token=%5BREDACTED%5D|token=\[REDACTED\]/);
+  assert.match(safeUrl, /tab=overview/);
+});
+
+test('isUnsafeAutoRoute blocks Devise defaults, logoff, destructive paths, and destructive query actions', () => {
   assert.equal(isUnsafeAutoRoute('https://app.test/logout'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/users/sign_out'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/log_out'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/account/logoff'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/posts/5/delete'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/posts/5/destroy'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/items/9/remove'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/unsubscribe'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/account/deactivate'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/items/12?action=delete'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/items/12?_method=DELETE'), true);
   assert.equal(isUnsafeAutoRoute('https://app.test/session?logout=1'), true);
+  assert.equal(isUnsafeAutoRoute('https://app.test/email?unsubscribe=1'), true);
 
   assert.equal(isUnsafeAutoRoute('https://app.test/dashboard'), false);
   assert.equal(isUnsafeAutoRoute('https://app.test/login'), false);
+  assert.equal(isUnsafeAutoRoute('https://app.test/docs/remove-item'), false);
   assert.equal(isUnsafeAutoRoute('https://app.test/items/12?action=view'), false);
 });
 
-test('detectAuthWall uses visible password input primarily and redirect-to-auth-path secondarily', () => {
+test('detectAuthWall distinguishes login walls from signup and change-password pages', () => {
   assert.deepEqual(
     detectAuthWall({
       finalUrl: 'https://app.test/welcome',
@@ -330,6 +370,24 @@ test('detectAuthWall uses visible password input primarily and redirect-to-auth-
     { isAuthWall: true, reason: 'redirected_to_auth_path' }
   );
 
+  assert.deepEqual(
+    detectAuthWall({
+      finalUrl: 'https://app.test/signup',
+      targetUrl: 'https://app.test/signup',
+      hasVisiblePasswordInput: true,
+    }),
+    { isAuthWall: false, reason: null }
+  );
+
+  assert.deepEqual(
+    detectAuthWall({
+      finalUrl: 'https://app.test/settings/password',
+      targetUrl: 'https://app.test/settings/password',
+      hasVisiblePasswordInput: true,
+    }),
+    { isAuthWall: false, reason: null }
+  );
+
   // Visiting /login directly without a password input is not flagged as a redirect auth wall
   assert.deepEqual(
     detectAuthWall({
@@ -339,6 +397,50 @@ test('detectAuthWall uses visible password input primarily and redirect-to-auth-
     }),
     { isAuthWall: false, reason: null }
   );
+});
+
+test('buildUnifiedMarkdown emits mobile-only text, skipped routes, crawl errors, and version metadata', () => {
+  const groups = groupCapturesByRoute([
+    {
+      url: 'https://app.test/',
+      viewportWidth: 1440,
+      viewportLabel: 'desktop',
+      title: 'Home',
+      text: 'Shared Header\nDesktop Copy',
+      textLines: ['Shared Header', 'Desktop Copy'],
+      fullHeight: 900,
+    },
+    {
+      url: 'https://app.test/',
+      viewportWidth: 390,
+      viewportLabel: 'mobile',
+      title: 'Home',
+      text: 'Shared Header\nDesktop Copy\nMobile Menu Button',
+      textLines: ['Shared Header', 'Desktop Copy', 'Mobile Menu Button'],
+      fullHeight: 1100,
+    },
+  ]);
+
+  const md = buildUnifiedMarkdown({
+    origin: 'https://app.test',
+    capturedAt: '2026-12-21T12:00:00.000Z',
+    viewports: [1440, 390],
+    routeGroups: groups,
+    extensionVersion: '1.0.0',
+    captureLoggedOut: true,
+    redactText: true,
+    skippedRoutes: [{ url: 'https://app.test/unsubscribe', reason: 'unsafe_auto_route' }],
+    crawlErrors: [{ url: 'https://app.test/broken', message: 'Timeout for alice@example.com' }],
+  });
+
+  assert.match(md, /\*\*SiteSnap version:\*\* 1\.0\.0/);
+  assert.match(md, /Logged out \(incognito window\)/);
+  assert.match(md, /\*\*\[mobile\] Additional visible text:\*\*/);
+  assert.match(md, /Mobile Menu Button/);
+  assert.match(md, /## Skipped Routes/);
+  assert.match(md, /unsafe_auto_route/);
+  assert.match(md, /## Crawl Errors/);
+  assert.doesNotMatch(md, /alice@example\.com/);
 });
 
 test('buildUnifiedMarkdown emits Capture notes only when warnings exist', () => {

@@ -21,7 +21,11 @@ node --test tests/core.test.mjs
 ```
 
 ## What’s Inside the Exported ZIP
-- `site-text.md` — Route index & UI/accessibility audit table (`Overflow`, `Broken Img`, `Unlabeled Btn`, `Console/Net Err`, `Typography`), deduplicated `Shared Shell / Repeated Navigation`, semantic headings/buttons/inputs per route, and unique visible page text.
+- `site-text.md` — Route index & UI/accessibility audit table (`Overflow`, `Broken Img`, `Unlabeled Btn`, `Console/Net Err`, `Typography`), deduplicated `Shared Shell / Repeated Navigation`, semantic headings/buttons/inputs per route, unique desktop + mobile-only visible text, skipped routes, and crawl errors.
 - `sheets/desktop-sheet-01.png` & `sheets/mobile-sheet-01.png` — High-resolution stitched contact sheets (default `2×2` at `960px` tile width for desktop, `4`-column at `420px` for mobile).
 - `pages/desktop/*.png` & `pages/mobile/*.png` — Full-page PNGs with inner scroll-container expansion.
-- `manifest-capture.json` — Machine-readable route, semantic, audit, and error metadata.
+- `manifest-capture.json` — Machine-readable extension version, privacy/session mode, route, semantic, audit, skipped-route, and error metadata.
+
+## Notes & Privacy
+- **Route discovery:** Follows same-origin `<a href>` links and `sitemap.xml` / sitemap indexes. Button-driven or state-only views are not auto-discovered — add them manually under **Add extra routes**.
+- **Privacy:** By default, SiteSnap crawls with your current browser session, so screenshots can include personal or account data before you share the ZIP with an AI. Enable **Capture logged out (incognito)** (requires **Allow in Incognito** on the extension card in `chrome://extensions`) for public captures, and keep **Redact emails & tokens in text** enabled. Screenshots are not auto-redacted.

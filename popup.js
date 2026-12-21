@@ -16,6 +16,9 @@ const els = {
   includeIndividualPngs: document.getElementById('includeIndividualPngs'),
   useSitemap: document.getElementById('useSitemap'),
   scrollAnimMode: document.getElementById('scrollAnimMode'),
+  captureLoggedOut: document.getElementById('captureLoggedOut'),
+  redactText: document.getElementById('redactText'),
+  privacyNotice: document.getElementById('privacyNotice'),
   extraRoutes: document.getElementById('extraRoutes'),
   errorBox: document.getElementById('errorBox'),
   downloadBar: document.getElementById('downloadBar'),
@@ -53,8 +56,19 @@ function readConfigFromUi() {
     includeIndividualPngs: els.includeIndividualPngs.checked,
     useSitemap: els.useSitemap.checked,
     scrollAnimMode: els.scrollAnimMode.checked,
+    captureLoggedOut: els.captureLoggedOut.checked,
+    redactText: els.redactText.checked,
     extraRoutes: els.extraRoutes.value,
   };
+}
+
+function syncPrivacyNotice() {
+  if (!els.privacyNotice) return;
+  if (els.captureLoggedOut.checked) {
+    els.privacyNotice.textContent = 'Opens an incognito window (requires "Allow in Incognito" in chrome://extensions). Screenshots are not redacted.';
+  } else {
+    els.privacyNotice.textContent = 'Uses your current session. Screenshots are not redacted—check before sharing exports with an AI.';
+  }
 }
 
 async function savePrefs() {
@@ -69,6 +83,8 @@ async function savePrefs() {
       includeIndividualPngs: cfg.includeIndividualPngs,
       useSitemap: cfg.useSitemap,
       scrollAnimMode: cfg.scrollAnimMode,
+      captureLoggedOut: cfg.captureLoggedOut,
+      redactText: cfg.redactText,
     },
   });
 }
@@ -76,7 +92,10 @@ async function savePrefs() {
 async function restorePrefs() {
   const res = await chrome.storage.local.get(PREFS_KEY);
   const p = res?.[PREFS_KEY];
-  if (!p) return;
+  if (!p) {
+    syncPrivacyNotice();
+    return;
+  }
   if (p.viewportMode) els.viewportMode.value = String(p.viewportMode);
   if (p.maxPages) els.maxPages.value = String(p.maxPages);
   if (p.settleMs) els.settleMs.value = String(p.settleMs);
@@ -85,6 +104,9 @@ async function restorePrefs() {
   if (typeof p.includeIndividualPngs === 'boolean') els.includeIndividualPngs.checked = p.includeIndividualPngs;
   if (typeof p.useSitemap === 'boolean') els.useSitemap.checked = p.useSitemap;
   if (typeof p.scrollAnimMode === 'boolean') els.scrollAnimMode.checked = p.scrollAnimMode;
+  if (typeof p.captureLoggedOut === 'boolean') els.captureLoggedOut.checked = p.captureLoggedOut;
+  if (typeof p.redactText === 'boolean') els.redactText.checked = p.redactText;
+  syncPrivacyNotice();
 }
 
 function setInputsDisabled(disabled) {
@@ -96,6 +118,8 @@ function setInputsDisabled(disabled) {
   els.includeIndividualPngs.disabled = disabled;
   els.useSitemap.disabled = disabled;
   els.scrollAnimMode.disabled = disabled;
+  els.captureLoggedOut.disabled = disabled;
+  els.redactText.disabled = disabled;
   els.extraRoutes.disabled = disabled;
 }
 
@@ -206,8 +230,11 @@ for (const inputEl of [
   els.includeIndividualPngs,
   els.useSitemap,
   els.scrollAnimMode,
+  els.captureLoggedOut,
+  els.redactText,
 ]) {
   inputEl.addEventListener('change', () => {
+    syncPrivacyNotice();
     savePrefs();
   });
 }

@@ -270,6 +270,24 @@ body {
   cursor: pointer;
 }
 
+.privacy-notice {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: var(--radius-control);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-ink);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
 .extra-routes {
   padding-top: 6px;
   border-top: 1px solid var(--rule);
