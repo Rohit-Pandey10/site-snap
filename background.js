@@ -11,6 +11,13 @@ import {
   detectAuthWall,
   createNetworkIdleTracker,
 } from './lib/crawl-utils.js';
+import {
+  isSafeViewLabel,
+  buildViewUrl,
+  parseViewUrl,
+  listViewClickables,
+  clickByLabel,
+} from './lib/view-discovery.js';
 
 const STORAGE_KEY = 'siteSnapState';
 const LAST_TEXT_KEY = 'siteSnapLastText';
@@ -1072,6 +1079,22 @@ async function runCrawl(config) {
       }
     };
 
+    const seenViews = new Set();
+    const queuedLabels = new Set();
+    const runInTab = async (func, ...args) => {
+      // Discovery is best effort: a failure here must not lose the page capture
+      try {
+        const [res] = await withTimeout(
+          chrome.scripting.executeScript({ target: { tabId: captureTabId }, func, args }),
+          5000,
+          'View discovery'
+        );
+        return res?.result;
+      } catch {
+        return null;
+      }
+    };
+
     while (queue.length > 0 && capturedRoutesCount < maxPages) {
       if (stopMode) break;
 
@@ -1088,6 +1111,7 @@ async function runCrawl(config) {
       });
 
       try {
+        const { baseUrl, path } = parseViewUrl(targetUrl);
         runtimeErrors = [];
         failedRequests = [];
         networkIdleTracker.reset();
@@ -1096,7 +1120,7 @@ async function runCrawl(config) {
 
         await applyViewportOverride(viewports[0]);
 
-        const navRes = await navigateAndWait(captureTabId, targetUrl, 10000);
+        const navRes = await navigateAndWait(captureTabId, baseUrl, 10000);
         if (stopMode === 'cancel') break;
 
         // Per-tab zoom resets on navigation; force 100% strictly per-tab before metrics/extraction
@@ -1114,6 +1138,20 @@ async function runCrawl(config) {
           idleInFlight = idleRes.inFlightCount;
         } else {
           await sleep(Math.min(settleMs, 1000));
+        }
+
+        // Replay the clicks that lead to a button-driven view
+        let labelsBefore = [];
+        let replayed = true;
+        if (path.length) await sleep(settleMs);
+        for (const label of path) {
+          labelsBefore = (await runInTab(listViewClickables))?.labels || [];
+          replayed = await runInTab(clickByLabel, label);
+          if (!replayed) break;
+        }
+        if (!replayed) {
+          recordSkippedRoute(targetUrl, 'view_control_not_found');
+          continue;
         }
 
         const { dom: dom0, viewportWarning: vp0Warning } = await extractWithViewportCheck(viewports[0], false);
@@ -1146,7 +1184,25 @@ async function runCrawl(config) {
           }
         }
 
-        const canonicalUrl = normalizeCrawlUrl(dom0.finalUrl, origin, origin) || targetUrl;
+        const view = await runInTab(listViewClickables);
+        if (path.length && view && seenViews.has(view.signature)) {
+          recordSkippedRoute(targetUrl, 'duplicate_view');
+          await restorePageLayout(captureTabId);
+          continue;
+        }
+        if (view) seenViews.add(view.signature);
+        // Depth 2 covers dropdown items such as a menu that lists several pages
+        if (path.length < 2) {
+          for (const label of view?.labels || []) {
+            if (!isSafeViewLabel(label) || queuedLabels.has(label) || labelsBefore.includes(label)) continue;
+            queuedLabels.add(label);
+            queue.push(buildViewUrl(baseUrl, [...path, label]));
+          }
+        }
+
+        const canonicalUrl = path.length
+          ? targetUrl
+          : normalizeCrawlUrl(dom0.finalUrl, origin, origin) || targetUrl;
         if (canonicalUrl !== targetUrl && visited.has(canonicalUrl)) {
           recordSkippedRoute(targetUrl, `redirected_to_visited:${canonicalUrl}`);
           await restorePageLayout(captureTabId);
